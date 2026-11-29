@@ -1,6 +1,7 @@
 const express = require("express");
 const { Pool } = require("pg");
 const { createClient } = require("redis");
+const os = require("os");
 
 const app = express();
 const pool = new Pool({
@@ -36,13 +37,37 @@ app.get("/items/:id", async (req, res) => {
       return res.json(404).json({
         error: "not found ",
       });
-    await redis.set(key, JSON.stringify(rows[0]), { expiration: 60 });
+    await redis.set(key, JSON.stringify(rows[0]), { EX: 60 });
     return res.json(rows[0]);
   } catch (e) {
-    return res.status(500).json({ error: e.message });
+    return res.status(404).json({ error: e.message });
   }
 });
+app.get("/hot", async (req, res) => {
+  const cached = await redis.get("hot");
+  if (cached) return res.json(cached);
+  const body = await loadHot();
+  return res.send(body);
+});
 
+async function loadHot() {
+  for (let i = 0; i < 100; i++) {
+    const cached = await redis.get("hot");
+    if (cached) return cached;                         // someone filled it
+    const got = await redis.set("lock:hot", "1", { NX: true, PX: 5000 });
+    if (got) {
+      await redis.incr("db_hits");
+      const { rows } = await pool.query(
+        "SELECT id, name FROM items, pg_sleep(1) WHERE id = 1");
+      const body = JSON.stringify(rows[0]);
+      await redis.set("hot", body, { EX: 60 });
+      await redis.del("lock:hot");
+      return body;
+    }
+    await new Promise((r) => setTimeout(r, 20));       // wait, then re-check
+  }
+  throw new Error("timeout waiting for cache");
+}
 init().then(() => {
   app.listen(8000, () => {
     console.log("API on 8000 PORT started");
