@@ -16,7 +16,7 @@ async function init() {
     "CREATE TABLE IF NOT EXISTS items (id serial PRIMARY KEY , name text)",
   );
   await pool.query(`INSERT INTO items (name)
-    SELECT 'item-' || g FROM generate_series(1, 1000) g
+    SELECT 'item-' || g FROM generate_series(1, 1000000) g
     WHERE NOT EXISTS (SELECT 1 FROM items)`);
 }
 
@@ -49,22 +49,31 @@ app.get("/hot", async (req, res) => {
   const body = await loadHot();
   return res.send(body);
 });
-
+app.get("/search", async (req, res) => {
+  const name = req.query?.name;
+  if (!name) return res.status(400).json({ error: "name required" });
+  const { rows } = await pool.query(
+    " SELECT id,name from items where name = $1",
+    [`${name}`],
+  );
+  return res.json(rows);
+});
 async function loadHot() {
   for (let i = 0; i < 100; i++) {
     const cached = await redis.get("hot");
-    if (cached) return cached;                         // someone filled it
+    if (cached) return cached; // someone filled it
     const got = await redis.set("lock:hot", "1", { NX: true, PX: 5000 });
     if (got) {
       await redis.incr("db_hits");
       const { rows } = await pool.query(
-        "SELECT id, name FROM items, pg_sleep(1) WHERE id = 1");
+        "SELECT id, name FROM items, pg_sleep(1) WHERE id = 1",
+      );
       const body = JSON.stringify(rows[0]);
       await redis.set("hot", body, { EX: 60 });
       await redis.del("lock:hot");
       return body;
     }
-    await new Promise((r) => setTimeout(r, 20));       // wait, then re-check
+    await new Promise((r) => setTimeout(r, 20)); // wait, then re-check
   }
   throw new Error("timeout waiting for cache");
 }
